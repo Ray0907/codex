@@ -180,6 +180,7 @@ const PLAN_MODE_REASONING_SCOPE_TITLE: &str = "Apply reasoning change";
 const PLAN_MODE_REASONING_SCOPE_PLAN_ONLY: &str = "Apply to Plan mode override";
 const PLAN_MODE_REASONING_SCOPE_ALL_MODES: &str = "Apply to global default and Plan mode override";
 const CONNECTORS_SELECTION_VIEW_ID: &str = "connectors-selection";
+const ESC_DOUBLE_PRESS_CLEAR_COMPOSER_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Choose the keybinding used to edit the most-recently queued message.
 ///
@@ -653,6 +654,11 @@ pub(crate) struct ChatWidget {
     /// We require the second press to match this key so `Ctrl+C` followed by
     /// `Ctrl+D` (or vice versa) doesn't quit accidentally.
     quit_shortcut_key: Option<KeyBinding>,
+    /// Tracks when a composer-clear Esc sequence is pending.
+    ///
+    /// The first `Esc` in a non-busy composer state sets this field; a second
+    /// `Esc` before expiry clears the composer.
+    esc_clear_composer_expires_at: Option<Instant>,
     // Simple review mode flag; used to adjust layout and banners.
     is_review_mode: bool,
     // Snapshot of token usage to restore after review mode exits.
@@ -3283,6 +3289,7 @@ impl ChatWidget {
             queued_user_messages: VecDeque::new(),
             pending_steers: VecDeque::new(),
             submit_pending_steers_after_interrupt: false,
+            esc_clear_composer_expires_at: None,
             queued_message_edit_binding,
             show_welcome_banner: is_first_run,
             startup_tooltip_override,
@@ -3472,6 +3479,7 @@ impl ChatWidget {
             queued_user_messages: VecDeque::new(),
             pending_steers: VecDeque::new(),
             submit_pending_steers_after_interrupt: false,
+            esc_clear_composer_expires_at: None,
             queued_message_edit_binding,
             show_welcome_banner: is_first_run,
             startup_tooltip_override,
@@ -3645,6 +3653,7 @@ impl ChatWidget {
             queued_user_messages: VecDeque::new(),
             pending_steers: VecDeque::new(),
             submit_pending_steers_after_interrupt: false,
+            esc_clear_composer_expires_at: None,
             queued_message_edit_binding,
             show_welcome_banner: false,
             startup_tooltip_override: None,
@@ -3721,6 +3730,7 @@ impl ChatWidget {
                 kind: KeyEventKind::Press,
                 ..
             } if modifiers.contains(KeyModifiers::CONTROL) && c.eq_ignore_ascii_case(&'c') => {
+                self.clear_esc_double_press_to_clear_composer_state();
                 self.on_ctrl_c();
                 return;
             }
@@ -3730,6 +3740,7 @@ impl ChatWidget {
                 kind: KeyEventKind::Press,
                 ..
             } if modifiers.contains(KeyModifiers::CONTROL) && c.eq_ignore_ascii_case(&'d') => {
+                self.clear_esc_double_press_to_clear_composer_state();
                 if self.on_ctrl_d() {
                     return;
                 }
@@ -3764,12 +3775,29 @@ impl ChatWidget {
                 }
                 return;
             }
-            other if other.kind == KeyEventKind::Press => {
+            other if other.kind == KeyEventKind::Press && !matches!(other.code, KeyCode::Esc) => {
                 self.bottom_pane.clear_quit_shortcut_hint();
                 self.quit_shortcut_expires_at = None;
                 self.quit_shortcut_key = None;
+                self.clear_esc_double_press_to_clear_composer_state();
             }
             _ => {}
+        }
+
+        if matches!(key_event.code, KeyCode::Esc)
+            && matches!(key_event.kind, KeyEventKind::Press | KeyEventKind::Repeat)
+            && self.should_clear_composer_on_esc()
+        {
+            if self.esc_double_press_to_clear_composer_active() {
+                self.clear_esc_double_press_to_clear_composer_state();
+                self.bottom_pane.clear_composer_for_ctrl_c();
+                return;
+            }
+
+            self.arm_esc_double_press_to_clear_composer();
+            return;
+        } else if matches!(key_event.code, KeyCode::Esc) {
+            self.clear_esc_double_press_to_clear_composer_state();
         }
 
         if key_event.kind == KeyEventKind::Press
@@ -8237,6 +8265,31 @@ impl ChatWidget {
             .or_else(|| Some(Instant::now()));
         self.quit_shortcut_key = Some(key);
         self.bottom_pane.show_quit_shortcut_hint(key);
+    }
+
+    /// True if a pending Esc-to-clear-composer state is active and not expired.
+    fn esc_double_press_to_clear_composer_active(&self) -> bool {
+        self.esc_clear_composer_expires_at
+            .is_some_and(|expires_at| Instant::now() < expires_at)
+    }
+
+    /// Arm the double-press Esc sequence for clearing the composer.
+    fn arm_esc_double_press_to_clear_composer(&mut self) {
+        self.esc_clear_composer_expires_at = Instant::now()
+            .checked_add(ESC_DOUBLE_PRESS_CLEAR_COMPOSER_TIMEOUT)
+            .or_else(|| Some(Instant::now()));
+    }
+
+    /// Clear the pending Esc-to-clear-composer sequence.
+    fn clear_esc_double_press_to_clear_composer_state(&mut self) {
+        self.esc_clear_composer_expires_at = None;
+    }
+
+    /// True when the Esc-to-clear-composer path should be enabled.
+    fn should_clear_composer_on_esc(&self) -> bool {
+        self.bottom_pane.no_modal_or_popup_active()
+            && !self.bottom_pane.is_task_running()
+            && !self.bottom_pane.composer_is_empty()
     }
 
     // Review mode counts as cancellable work so Ctrl+C interrupts instead of quitting.

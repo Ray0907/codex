@@ -1874,6 +1874,7 @@ async fn make_chatwidget_manual(
         queued_user_messages: VecDeque::new(),
         pending_steers: VecDeque::new(),
         submit_pending_steers_after_interrupt: false,
+        esc_clear_composer_expires_at: None,
         queued_message_edit_binding: crate::key_hint::alt(KeyCode::Up),
         suppress_session_configured_redraw: false,
         pending_notification: None,
@@ -4518,6 +4519,42 @@ async fn esc_interrupt_sends_all_pending_steers_immediately_and_keeps_existing_d
             .iter()
             .any(|cell| lines_to_single_string(cell).contains("second pending steer"))
     );
+}
+
+#[tokio::test]
+async fn double_esc_clears_composer_text() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(None).await;
+
+    chat.bottom_pane
+        .set_composer_text("in-progress draft".to_string(), Vec::new(), Vec::new());
+    assert_eq!(chat.bottom_pane.composer_text(), "in-progress draft");
+
+    chat.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(chat.bottom_pane.composer_text(), "in-progress draft");
+
+    chat.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(chat.bottom_pane.composer_text(), "");
+    assert!(chat.bottom_pane.composer_is_empty());
+}
+
+#[tokio::test]
+async fn double_esc_is_reset_by_other_keypress() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(None).await;
+
+    chat.bottom_pane
+        .set_composer_text("in-progress draft".to_string(), Vec::new(), Vec::new());
+    assert_eq!(chat.bottom_pane.composer_text(), "in-progress draft");
+
+    chat.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(chat.bottom_pane.composer_text(), "in-progress draft");
+
+    chat.handle_key_event(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+    let text_after_other_key = chat.bottom_pane.composer_text();
+    assert!(!text_after_other_key.is_empty());
+
+    chat.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(chat.bottom_pane.composer_text(), text_after_other_key);
+    assert!(!chat.bottom_pane.composer_is_empty());
 }
 
 #[tokio::test]
